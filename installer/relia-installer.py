@@ -8,14 +8,42 @@ import socket
 import argparse
 import subprocess
 
+from pathlib import Path
 from textwrap import dedent
 
 from urllib.parse import urlparse
 
 def install_system_packages():
     print("Installing system packages...")
-    _run("sudo apt-get update")
-    _run("sudo apt-get install -y bridge-utils build-essential python3-dev git python3-venv redis-server supervisor firejail gnuradio gnuradio-dev:armhf libgnuradio-analog*:armhf libgnuradio-audio*:armhf libgnuradio-blocks*:armhf libgnuradio-channels*:armhf libgnuradio-digital*:armhf libgnuradio-dtv*:armhf libgnuradio-fec*:armhf libgnuradio-fft*:armhf libgnuradio-filter*:armhf libgnuradio-iio* libgnuradio-pmt*:armhf libgnuradio-qtgui*:armhf libgnuradio-runtime*:armhf libgnuradio-trellis*:armhf libgnuradio-uhd*:armhf libgnuradio-video-sdl*:armhf libgnuradio-vocoder*:armhf libgnuradio-wavelet*:armhf libgnuradio-zeromq*:armhf")
+    codename = next(
+        (line.partition("=")[2].strip("\"'") for line in Path("/etc/os-release").read_text().splitlines()
+         if line.startswith("VERSION_CODENAME=")),
+        "",
+    )
+    native_trixie = codename == "trixie" and subprocess.check_output(
+        ["dpkg", "--print-architecture"], text=True
+    ).strip() == "arm64"
+    brotli_packages = ("libbrotli1", "python3-brotli") if native_trixie else ()
+    apt_update = "sudo apt-get update"
+    if native_trixie:
+        apt_update += " -o APT::Update::Error-Mode=any"
+    _run(apt_update)
+    # GNU Radio pulls in the matching runtime libraries for APT's native
+    # architecture. Flask and the runner use the same system Python as grcc.
+    _run(
+        "sudo apt-get install -y bridge-utils build-essential firejail git "
+        "gnuradio gnuradio-dev iptables net-tools python3-dev python3-flask "
+        "python3-numpy python3-requests python3-venv python3-yaml redis-server supervisor"
+        + "".join(f" {package}" for package in brotli_packages)
+    )
+    for package in brotli_packages:
+        # Keep the vendor fix from the prior Bookworm backport on the new ABI.
+        state, version = subprocess.check_output(
+            ["dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", package], text=True
+        ).split()
+        if state != "installed":
+            raise RuntimeError(f"Expected installed Trixie package: {package}")
+        subprocess.run(["dpkg", "--compare-versions", version, "ge", "1.1.0-2+deb13u1"], check=True)
 
 def _run(cmd, *args, **kwargs) -> subprocess.CompletedProcess:
     print(f"$ {cmd}", flush=True)
